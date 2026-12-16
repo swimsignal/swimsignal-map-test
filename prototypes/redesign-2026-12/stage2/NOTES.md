@@ -19,11 +19,12 @@ Fetch it once, or the map falls back to its own river map:
 go install github.com/protomaps/go-pmtiles@latest              # or a release binary
 sh prototypes/redesign-2026-12/tools/fetch_basemap.sh           # zoom 12, writes stage2/tiles/uk-osm.pmtiles
 sh prototypes/redesign-2026-12/tools/fetch_basemap.sh 14        # the 1.4 GB file, for comparison
+python3 prototypes/redesign-2026-12/tools/split_basemap.py      # light first file + regional files in stage2/tiles/region/
 ```
 
 Switches for review: `?theme=dark`, `?type=figtree|instrument|archivo`, `?day=0..4`, `?stale` (the page 31 hours
 after the issue) or `?stale=N` (N hours after), `?osm=z12|z14` (reads `tiles/uk-osm-z12.pmtiles` or
-`tiles/uk-osm-z14.pmtiles`), `?noosm` (river map only), `?nomap` (the map failing), `?near=54.0,-1.9`.
+`tiles/uk-osm-z14.pmtiles`), `?osm=single` (the one file even when `tiles/region/` exists), `?nolite`, `?noosm` (river map only), `?nomap` (the map failing), `?near=54.0,-1.9`.
 `type.html` compares the three typefaces. To see the first-time setup again, clear the site's local storage.
 
 ## Stage 3 (16 December 2026)
@@ -60,12 +61,133 @@ this PR unmerged.
 | Live readings that disagree with the forecast (Windermere: low risk, while 1 overflow upstream is discharging and 1 is not reporting) | When today's forecast is low or moderate and an overflow upstream is discharging, or a monitor upstream is not reporting, the answer card opens with a red-edged box above the level: "Live readings show a spill upstream, polled 21:56". It names each overflow with its distance, how long its water takes to arrive and its weight, and names the monitors that are not reporting. The card's label says "Live readings disagree", and the level reads "Low risk from sewage spills, in the forecast". The same disagreement shows in lists (a red triangle and "1 overflow upstream discharging now"), in the week sentence, in the map's hover card, and on the map as a red triangle on the place's mark (with a key row). The forecast itself is unchanged. In the frozen issue 26 of 142 places show the box: 15 with a spill upstream, 11 with monitors not reporting. | Already decided: live status comes before the level. The box, the badge and the wording: new. |
 | A more distinctive home page | The masthead is the drawn fells at dusk (the same picture recoloured, 18 KB), with the date in white and three figures: places at low risk, places at high or very high risk, and overflows discharging at the last poll. The live figure shows only while the poll is fresh; otherwise "–, live overflow status too old". A favicon from the logo. | The fells: already decided (the motif). The dusk colouring and the figures: new. |
 
-**The test deployment is not done.** GitHub Pages is free only for public repositories, this environment can only
-create private ones, and the production repository's Pages site cannot host a second site without replacing
-production. So it needs a public test repository that Ethan creates. With one, the plan is: a workflow there cuts
-the 320 MB file from the Protomaps build during the build (it is too large to commit), uploads the prototype and
-the file as a Pages site, and the test measures range reads, caching and load times on the real host. Deleting
-the repository removes it.
+### Third round: test deployment and simpler live readings (16 December 2026)
+
+Ethan made a public test repository, [swimsignal/swimsignal-map-test](https://github.com/swimsignal/swimsignal-map-test),
+and switched its Pages source to GitHub Actions. Its workflow cuts the 320 MB file (zoom 12) from the Protomaps
+build on each run, because the file is too large to commit, adds a `robots.txt` that disallows everything and a
+`noindex` tag, and publishes this prototype with the guide photos as a Pages site:
+<https://swimsignal.github.io/swimsignal-map-test/prototypes/redesign-2026-12/stage2/>. Production, its repository
+and its Pages site are untouched. It costs nothing: Pages and Actions are free for a public repository.
+**To remove it, delete the repository** (Settings, Danger zone); that also removes the site.
+
+Results, measured from the Mac's built-in browser in London on 16 December, 03:00 to 03:15 UTC:
+
+- **The build works.** The cut took 70 seconds and the 320 MB file published without complaint (the published
+  site is 355 MB, under the 1 GB limit). The first run failed only because Pages was not yet switched on.
+- **Range reads work.** Every read of the map file came back 206 with `accept-ranges: bytes` and the right
+  `content-range`, through Fastly (`x-served-by: cache-lhr-...`), `cache-control: max-age=600`. The map renders.
+- **The first read after a quiet spell is slow.** The first read of a freshly deployed file took 7.5 s once and
+  10.6 s the second time (`x-cache: MISS`). Every later read, anywhere in the file, took 11 to 25 ms (`HIT`),
+  including reads 300 MB in. Ten minutes later, once `max-age=600` had run out, the first read was a `MISS` again
+  and took 6.1 s; the reads after it were `HIT`s at 15 to 18 ms. The pattern fits Fastly fetching the whole file
+  again whenever its cached copy is more than 10 minutes old, though the timings alone cannot prove that. So in
+  each Fastly location the first visitor once the copy is 10 minutes old, not only after a deploy, waits about 6
+  to 11 s for the basemap. The page, the rivers and every forecast in the panel appear without waiting for it.
+- **A query string does not dodge the cache**: `?cold=...` on the file was still a `HIT`, so Pages ignores the
+  query for caching.
+- **Bytes per visit match the local trial.** Opening River Wharfe, Burnsall and zooming in to 13, 14, a pan and 15
+  made 48 map reads, 2.0 MB from the 320 MB file and 0.5 MB of river tiles; the whole page read 3.2 MB. The
+  median map read took 42 ms. The local trial measured 2.4 MB for the same steps.
+- **Not measured**: whether Fastly drops the file sooner than 10 minutes when its cache is busy, and timings
+  from other regions. Render timings here are not reliable: the browser pane was hidden, which pauses drawing.
+
+What this means for production: the 320 MB file can live on Pages at no cost, and it works, but the basemap
+will often be slow to appear while traffic is light, because Pages fixes the cache time at 10 minutes and it
+cannot be changed there. Traffic should not keep it warm: the `age` header counts from when the copy was fetched,
+so the copy runs out every 10 minutes however busy the site is. Two further points apply whatever is chosen: the file
+should not be rebuilt and redeployed every 30 minutes with the forecast (each deploy also clears the cache and
+uploads an extra 320 MB), so it belongs on a separate Pages site that redeploys only when the map changes; and
+the ways to shorten the wait are untested and Ethan's to choose: a host with a longer cache, such as Cloudflare R2,
+or smaller regional files, which a cache could fetch faster. None of them is done.
+
+Ethan also asked (16 December, 02:58) to simplify the live-readings box and move model weights out of it:
+
+| Ask | What changed | Against docs/DESIGN.md |
+|---|---|---|
+| Simpler words; no model weights in the box | The box now says what the monitors show in two short sentences: "Near Sawrey sewage works overflow (7 km upstream) has been spilling since 18:59." and "1 of 2 monitors upstream is not sending readings, so that overflow could be spilling unseen." The note under them is shorter. Travel times and model weights moved into a closed "How the forecast counts these overflows" section, with DESIGN.md's definition of weight. "polled" became "checked". The upstream table's column says "Model weight", DESIGN.md's term. | The box: new (round 2). The weight term and its definition: already decided (30 October 2026). |
+
+axe-core finds no violations on the 22 usual views, and none on the Windermere page with the new section open
+(phone, and desktop in the dark theme).
+
+### Fourth round: regional map files (16 December 2026, midday)
+
+Ethan chose to trial smaller regional files first, with progressive loading and a light first basemap, keeping
+forecasts available at once, the £0 limit and production unchanged.
+
+**What changed.** `tools/split_basemap.py` cuts the 320 MB file into `tiles/region/`:
+
+- `light.pmtiles`, zooms 0 to 8 for the whole map, 8.5 MB. The first view of the map reads only this file.
+- 58 regional files for zooms 9 to 12: one per square of the zoom-7 tile grid, or of the zoom-8 grid where a
+  zoom-7 square came to more than 20 MB (London, the Midlands, the North West). Largest 17.8 MB, median 4.4 MB,
+  311 MB in all. `index.json` lists them.
+- Each tile from zoom 9 to 12 lies inside exactly one square. Checked: the files hold 43,695 tiles between them,
+  the same as the single file.
+
+`map.js` reads the light file for zooms 0 to 8 and, above that, the file for the square that holds each tile, so
+a visitor only touches the light file and the files for the area in view. While a regional file loads, the river
+file's own land and lakes (Natural Earth, already loaded with the rivers) are drawn underneath, so the coast and
+the largest lakes show at no extra download; smaller lakes such as Windermere appear only with the street map.
+`?osm=single` uses the single file; with no `tiles/region/` the map uses the single file as before.
+`?nolite` leaves out the land underneath (to measure it). The test site serves both sets.
+
+**Results on the real host** (Mac's built-in browser, London, 16 December, 12:00 to 12:10 UTC, minutes after a
+deploy, so every file started cold):
+
+| File | Size | First read (cold, `MISS`) | Next read (`HIT`) |
+|---|---|---|---|
+| Regional, small | 1.4 MB | 0.11 s | 13 ms |
+| Regional, median | 3.9 MB | 0.21 s | 13 ms |
+| Light first file | 8.5 MB | 0.33 s | 13 ms |
+| Regional, largest | 17.8 MB | 0.51 s | 16 ms |
+| River file | 26 MB | 0.65 s | 15 ms |
+| Single file | 320 MB | 9.2 s | 14 ms |
+
+- Jumping the map to three areas nobody had loaded (Dartmoor, mid Wales, Norfolk, zoom 11) read one regional file
+  each; its first read took 0.25 to 0.92 s and the view settled within about 1 s.
+- **Bytes per visit are the same.** The Burnsall session (open the place, zoom to 13, 14, pan, 15), run with the
+  same script on both: 973 KB of street map from the regional files against 961 KB from the single file, plus
+  about 0.24 MB of river tiles either way. The first view of the whole map read 366 KB from the light file.
+- The forecast panel does not wait for the map. Locally, with every regional file held back for 8 s, the place
+  page showed its answer in 0.47 s, and the map showed rivers, marks and land within 3 s.
+- axe-core: no violations on the 22 usual views.
+
+**What it means.** The wait after the 10-minute cache runs out falls from 6 to 11 s to under 1 s in these
+tests, because the cache only has to fetch the small file for one area. The cost: about 60 files to publish
+instead of one, a build step of under a minute, and twice the storage while both sets are kept. On Pages the
+site stays well under 1 GB with one set (about 355 MB, as now). Not measured: other regions of the world, phones on
+mobile networks, and how often real visitors meet a cold file.
+
+### Fifth round: towards production (16 December 2026, afternoon)
+
+Ethan's list of 16 December, 12:28. The audit is in `../PRODUCTION-READINESS.md`. Each change is marked as new,
+already decided, or reversing, as AGENTS.md asks.
+
+- **Compare (`#/compare`)**. New design; the idea and the phone fold are the live Saved page's "Compare your spots" (DESIGN.md). Up to three saved
+  places side by side: five days, live overflow status, official advice, water temperature, river level and what
+  each level rests on. No column is called the best. A missing value says "Not known". The home page links to it
+  once two places are saved. On a phone the place choices fold away, as decided for the live page on 6 November (DESIGN.md).
+- **Morning summary line**. New. Above "Your places", on today's forecast only: "Since yesterday: N up, N down,
+  N unchanged", and how many saved places have live readings that disagree with the forecast. It counts the same
+  change marks each row already shows.
+- **Labels for where a figure comes from**. Kinds already decided by the live compare table (`vt`: measured,
+  estimate, none, stale); "Forecast" and "Official" are new. Each label is a word plus a shape, never colour alone,
+  with a "What the labels mean" key. "estimate" is shown as "Modelled". Used in Conditions and Compare.
+- **The thin line on the five-day chart**. Brought in line with a decision (DESIGN.md, 7 December): days 3 to 5
+  only, none where the three forecasts agree or where spills do not set the level, and the methods page's own
+  words. Stage 3 drew it from day 2 and said when the bar fell outside it; both are removed.
+- **Accuracy (`#/accuracy`)**. New design over the live accuracy page's own counts, frozen in
+  `../shared/accuracy.js` (read 16 December 11:59 UTC; 50 days, 264,492 overflow-days). Lead, company and
+  reliability counts each add up to the live totals (checked). It links to the live page for method and E. coli.
+  The place page's "How accurate it has been" link now opens it.
+- **Not done, on purpose**: forecast change alerts. The live site sends them through its alert service; the
+  prototype has no service worker, and a button that does nothing would invent a feature.
+
+New words for Ethan to check: the label names and key, the summary line, and the compare and accuracy text.
+
+**Tests.** axe-core 4.14: no violations on the 22 usual views, nor on compare and accuracy (phone, dark desktop,
+label key open). Firefox 162 and WebKitGTK 2.52.6: compare, accuracy and place pages draw with no script errors and
+the regional map loads. Not tested: real phones and screen readers.
 
 ### The 320 MB map trial
 
@@ -84,7 +206,7 @@ Both files are cut from the same Protomaps build (30 August 2024): `uk-osm-z12.p
 - **Range requests on the live host**: swimsignal.co.uk is on GitHub Pages (its deploy job runs; the Cloudflare
   one is skipped). A test from the Mac's browser on 16 December: it answers byte ranges with 206 and
   `accept-ranges: bytes`, through Fastly, cached for 10 minutes: about 110 to 120 ms uncached and 10 to 17 ms
-  cached for a 1 KB range of a photo. Not tested: a 320 MB file there; that needs a test deploy.
+  cached for a 1 KB range of a photo. The 320 MB file itself was tested on a separate Pages site: see the third round above.
 - **GitHub Pages limits** (read 16 December): 1 GB per published site, a soft limit of 100 GB of traffic a month,
   and no sites mainly for commercial transactions or SaaS. The live site's last build artifact is 82 MB, so the
   320 MB file fits (about 400 MB in all) and the 1.4 GB file does not. At 2.5 to 3 MB per exploring visit, 100 GB

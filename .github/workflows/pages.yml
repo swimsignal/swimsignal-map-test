@@ -1,0 +1,49 @@
+# Builds the test site: copies the prototype, cuts the 320 MB OpenStreetMap basemap (UK and Ireland, to zoom 12) from
+# the public Protomaps build during the build (it is too large to commit), and publishes it on GitHub Pages.
+# A test only: it is not SwimSignal's site and changes nothing there. Delete the repository to remove it.
+name: Deploy test site
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+      - name: Cut the basemap (zoom 12, about 320 MB)
+        run: |
+          go install github.com/protomaps/go-pmtiles@v1.31.2
+          "$(go env GOPATH)/bin/go-pmtiles" extract \
+            "https://s3.us-west-2.amazonaws.com/us-west-2.opendata.source.coop/protomaps/openstreetmap/tiles/v3.pmtiles" \
+            prototypes/redesign-2026-12/stage2/tiles/uk-osm.pmtiles --bbox=-10.7,49.8,1.9,60.95 --maxzoom=12 --download-threads=8
+          ls -l prototypes/redesign-2026-12/stage2/tiles/
+      - name: Keep the test site out of search engines
+        run: |
+          printf 'User-agent: *\nDisallow: /\n' > robots.txt
+          sed -i 's#<head>#<head>\n<meta name="robots" content="noindex, nofollow">#' prototypes/redesign-2026-12/stage2/index.html
+          rm -rf .github
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
